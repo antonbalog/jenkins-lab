@@ -1,0 +1,19 @@
+# IDE
+.idea/
+.vscode/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Build outputs
+build/
+dist/
+build-info.txt
+
+# Local configuration
+.env
+
+# Logs
+*.log
