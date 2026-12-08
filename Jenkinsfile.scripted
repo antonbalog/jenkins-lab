@@ -1,70 +1,113 @@
+// Store as Jenkinsfile.scripted in the root of jenkins-lab.
 properties([
-    buildDiscarder(logRotator(numToKeepStr: '10'))
+    buildDiscarder(logRotator(numToKeepStr: '10')),
+    parameters([
+        choice(name: 'TARGET_ENV', choices: ['DEV', 'TST', 'PROD'], description: 'Simulation target'),
+        string(name: 'APP_VERSION', defaultValue: '1.0.0', trim: true, description: 'Version label, e.g. 1.2.3'),
+        booleanParam(name: 'RUN_DEPLOY', defaultValue: false, description: 'Simulate deployment only')
+    ])
 ])
 
-node {
-    timestamps {
-        try {
-            timeout(time: 5, unit: 'MINUTES') {
-                stage('Checkout SCM') {
-                    checkout scm
-                }
+timestamps {
+    try {
+        def target = params.TARGET_ENV ?: 'DEV'
+        def version = (params.APP_VERSION == null ? '1.0.0' : params.APP_VERSION.trim())
+        def deploy = params.RUN_DEPLOY == true
 
-                withEnv(['APP_NAME=jenkins-lab', 'ENVIRONMENT=dev']) {
-                    stage('System Information') {
-                        sh '''
-                            whoami
-                            hostname
-                            pwd
-                        '''
-                    }
-
-                    stage('Jenkins Variables') {
-                        sh '''
-                            echo "Job: $JOB_NAME"
-                            echo "Build: $BUILD_NUMBER"
-                            echo "Node: $NODE_NAME"
-                            echo "Executor: $EXECUTOR_NUMBER"
-                            echo "Workspace: $WORKSPACE"
-                            echo "Application: $APP_NAME"
-                            echo "Environment: $ENVIRONMENT"
-                        '''
-                    }
-
-                    stage('Check Tools') {
-                        sh '''
-                            git --version
-                            python3 --version
-                            java -version
-                        '''
-                    }
-
-                    stage('Create Artifact') {
-                        sh '''
-                            {
-                                echo "Application: $APP_NAME"
-                                echo "Build: $BUILD_NUMBER"
-                                echo "Node: $NODE_NAME"
-                                echo "Date: $(date)"
-                                echo "Commit: $(git rev-parse HEAD)"
-                            } > build-info.txt
-                        '''
-                    }
-
-                    stage('Archive Artifact') {
-                        archiveArtifacts artifacts: 'build-info.txt',
-                            fingerprint: true
-                    }
-                }
+        stage('Validate parameters') {
+            if (!(target in ['DEV', 'TST', 'PROD'])) {
+                error('Unsupported target')
             }
-        } catch (err) {
-            echo "Pipeline interrupted or failed: ${err.message}"
-            throw err
-        } finally {
-            echo 'Cleaning workspace.'
-            deleteDir()
+            if (!(version ==~ /[0-9]+[.][0-9]+[.][0-9]+/)) {
+                error('APP_VERSION must look like 1.2.3')
+            }
+            currentBuild.displayName = "#${env.BUILD_NUMBER} ${target} ${version}"
+            echo "Target: ${target}, version: ${version}, simulate deployment: ${deploy}"
         }
 
+        node {
+            try {
+                timeout(time: 5, unit: 'MINUTES') {
+                    stage('Checkout SCM') {
+                        checkout scm
+                    }
+                    withEnv(['APP_NAME=jenkins-lab', "ENVIRONMENT=${target}", "APP_VERSION=${version}"]) {
+                        stage('Parallel checks') {
+                            // All three branches share the workspace and only read from it.
+                            parallel(
+                                'System information': {
+                                    sh 'whoami && hostname && pwd'
+                                },
+                                'Jenkins variables': {
+                                    sh '''
+                                        echo "Job: $JOB_NAME"
+                                        echo "Build: $BUILD_NUMBER"
+                                        echo "Node: $NODE_NAME"
+                                        echo "Executor: $EXECUTOR_NUMBER"
+                                        echo "Workspace: $WORKSPACE"
+                                        echo "Application: $APP_NAME"
+                                        echo "Environment: $ENVIRONMENT"
+                                        echo "Version: $APP_VERSION"
+                                    '''
+                                },
+                                'Check tools': {
+                                    sh '''
+                                        set -e
+                                        git --version
+                                        python3 --version
+                                        java -version
+                                    '''
+                                }
+                            )
+                        }
+
+                        stage('Create artifacts') {
+                            def commit = sh(script: 'git rev-parse HEAD', returnStdout: true).trim()
+                            def date = sh(script: 'date -u', returnStdout: true).trim()
+                            writeFile file: 'build-info.txt', text: """Application: ${env.APP_NAME}
+Build: ${env.BUILD_NUMBER}
+Node: ${env.NODE_NAME}
+Date: ${date}
+Commit: ${commit}
+Environment: ${target}
+Version: ${version}
+"""
+                            writeFile file: 'deployment-plan.txt', text: """Lab simulation
+Environment: ${target}
+Version label: ${version}
+Commit: ${commit}
+Simulate deployment: ${deploy}
+"""
+                        }
+
+                        stage('Archive artifacts') {
+                            archiveArtifacts artifacts: 'build-info.txt,deployment-plan.txt', fingerprint: true
+                        }
+                    }
+                }
+            } finally {
+                deleteDir()
+            }
+        }
+
+        // Wait outside node so approval does not occupy an executor.
+        if (deploy && target == 'PROD') {
+            stage('Approve PROD') {
+                timeout(time: 5, unit: 'MINUTES') {
+                    input message: "Approve simulated PROD deployment of ${version}?", ok: 'Approve simulation'
+                }
+            }
+        }
+        if (deploy) {
+            stage('Simulate deployment') {
+                echo "SIMULATION ONLY: deploying ${version} to ${target}"
+            }
+        } else {
+            echo 'Deployment simulation skipped.'
+        }
         echo 'Pipeline completed successfully.'
+    } catch (err) {
+        echo 'Pipeline failed or was interrupted.'
+        throw err
     }
 }
