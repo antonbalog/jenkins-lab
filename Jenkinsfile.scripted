@@ -1,0 +1,70 @@
+properties([
+    buildDiscarder(logRotator(numToKeepStr: '10'))
+])
+
+node {
+    timestamps {
+        try {
+            timeout(time: 5, unit: 'MINUTES') {
+                stage('Checkout SCM') {
+                    checkout scm
+                }
+
+                withEnv(['APP_NAME=jenkins-lab', 'ENVIRONMENT=dev']) {
+                    stage('System Information') {
+                        sh '''
+                            whoami
+                            hostname
+                            pwd
+                        '''
+                    }
+
+                    stage('Jenkins Variables') {
+                        sh '''
+                            echo "Job: $JOB_NAME"
+                            echo "Build: $BUILD_NUMBER"
+                            echo "Node: $NODE_NAME"
+                            echo "Executor: $EXECUTOR_NUMBER"
+                            echo "Workspace: $WORKSPACE"
+                            echo "Application: $APP_NAME"
+                            echo "Environment: $ENVIRONMENT"
+                        '''
+                    }
+
+                    stage('Check Tools') {
+                        sh '''
+                            git --version
+                            python3 --version
+                            java -version
+                        '''
+                    }
+
+                    stage('Create Artifact') {
+                        sh '''
+                            {
+                                echo "Application: $APP_NAME"
+                                echo "Build: $BUILD_NUMBER"
+                                echo "Node: $NODE_NAME"
+                                echo "Date: $(date)"
+                                echo "Commit: $(git rev-parse HEAD)"
+                            } > build-info.txt
+                        '''
+                    }
+
+                    stage('Archive Artifact') {
+                        archiveArtifacts artifacts: 'build-info.txt',
+                            fingerprint: true
+                    }
+                }
+            }
+        } catch (err) {
+            echo "Pipeline interrupted or failed: ${err.message}"
+            throw err
+        } finally {
+            echo 'Cleaning workspace.'
+            deleteDir()
+        }
+
+        echo 'Pipeline completed successfully.'
+    }
+}
